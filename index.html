@@ -73,7 +73,7 @@ $('when').value=now.toISOString().slice(0,16);
 async function get(path,params){
   const u=new URL(API+path,location.origin);Object.entries(params).forEach(([k,v])=>v!==undefined&&u.searchParams.set(k,v));
   for(let i=0;i<3;i++){
-    try{const r=await fetch(u);if(r.ok)return r.json();if(r.status===429)await new Promise(s=>setTimeout(s,1500));else throw new Error(r.status)}
+    try{const r=await fetch(u);if(r.ok)return r.json();if(!r.ok&&r.status!==429){let m=r.status;try{m=(await r.json()).error||m}catch{}throw new Error(m)}if(r.status===429)await new Promise(s=>setTimeout(s,1500));else throw new Error(r.status)}
     catch(e){if(i===2)throw e;await new Promise(s=>setTimeout(s,800))}
   }
 }
