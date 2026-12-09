@@ -71,7 +71,7 @@ const now=new Date();now.setMinutes(now.getMinutes()-now.getTimezoneOffset());
 $('when').value=now.toISOString().slice(0,16);
 
 async function get(path,params){
-  const u=new URL(API+path);Object.entries(params).forEach(([k,v])=>v!==undefined&&u.searchParams.set(k,v));
+  const u=new URL(API+path,location.origin);Object.entries(params).forEach(([k,v])=>v!==undefined&&u.searchParams.set(k,v));
   for(let i=0;i<3;i++){
     try{const r=await fetch(u);if(r.ok)return r.json();if(r.status===429)await new Promise(s=>setTimeout(s,1500));else throw new Error(r.status)}
     catch(e){if(i===2)throw e;await new Promise(s=>setTimeout(s,800))}
@@ -133,7 +133,7 @@ async function search(){
     journeys=[...map.values()].filter(x=>mode==='both'||(mode==='dt'?x.isDT:!x.isDT));
     $('status').textContent=`${journeys.length} routes found · ${hubs.length} via hubs checked · updated ${new Date().toLocaleTimeString()}`;
     render();
-  }catch(e){$('status').textContent='Error: '+e.message+' (the public API may be busy, try again)'}
+  }catch(e){$('status').textContent='Error: '+e.message+' (please try again)'}
 }
 
 function render(){
