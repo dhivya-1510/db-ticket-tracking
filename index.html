@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Train Route Finder</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#6b7280;--line:#e5e7eb;--acc:#c1121f;--ok:#15803d;--warn:#b45309}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+.wrap{max-width:860px;margin:0 auto;padding:20px}
+h1{font-size:22px;margin:0 0 14px}
+form{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:10px;grid-template-columns:1fr 1fr}
+label{font-size:12px;color:var(--mute);display:block;margin-bottom:3px}
+input,select,button{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:8px;width:100%;background:#fff}
+.full{grid-column:1/-1}
+button.go{background:var(--acc);color:#fff;border:0;font-weight:600;cursor:pointer}
+.sugg{position:relative}.list{position:absolute;z-index:5;left:0;right:0;background:#fff;border:1px solid var(--line);border-radius:8px;max-height:220px;overflow:auto}
+.list div{padding:7px 10px;cursor:pointer}.list div:hover{background:#f3f4f6}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 8px;align-items:center}
+.chip{padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:#fff;cursor:pointer;width:auto}
+.chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0}
+.top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.time{font-size:18px;font-weight:600}.mute{color:var(--mute);font-size:13px}
+.tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;margin-right:4px}
+.dt{background:#dcfce7;color:var(--ok)}.ice{background:#fee2e2;color:var(--acc)}.via{background:#fef3c7;color:var(--warn)}
+.legs{margin:10px 0 0;padding:0;list-style:none;border-top:1px dashed var(--line)}
+.legs li{padding:6px 0;font-size:14px;border-bottom:1px dashed var(--line)}
+.legs b{display:inline-block;min-width:80px}
+.links{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.links a{font-size:13px;text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--acc);color:var(--acc)}
+.links a.p{background:var(--acc);color:#fff}
+.price{font-weight:700;font-size:18px}
+.status{color:var(--mute);margin:10px 0}
+.delay{color:var(--acc);font-weight:600}
+@media(max-width:600px){form{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>🚆 Train Route Finder</h1>
+<form id="f">
+  <div class="sugg"><label>From</label><input id="from" placeholder="e.g. Clausthal-Zellerfeld" autocomplete="off" required><div class="list" id="fromL"></div></div>
+  <div class="sugg"><label>To</label><input id="to" placeholder="e.g. Berlin Hbf" autocomplete="off" required><div class="list" id="toL"></div></div>
+  <div><label>Departure</label><input id="when" type="datetime-local" required></div>
+  <div><label>Show</label><select id="mode"><option value="both">Deutschlandticket + ICE/IC</option><option value="dt">Deutschlandticket only</option><option value="all">ICE/IC only</option></select></div>
+  <div class="full"><label>Extra via hubs to try (comma-separated, finds routes DB hides)</label><input id="hubs" value="Hannover Hbf, Göttingen, Halle(Saale) Hbf, Braunschweig Hbf, Kassel-Wilhelmshöhe, Goslar"></div>
+  <button class="go full" type="submit">Search all routes</button>
+</form>
+
+<div class="bar" id="sortbar">
+  <span class="mute">Sort:</span>
+  <button class="chip on" data-s="dep">Departure</button>
+  <button class="chip" data-s="dur">Fastest</button>
+  <button class="chip" data-s="tr">Fewest transfers</button>
+  <button class="chip" data-s="price">Cheapest (ICE)</button>
+  <button class="chip" data-s="arr">Earliest arrival</button>
+  <label class="mute" style="margin-left:auto"><input type="checkbox" id="auto" style="width:auto"> live refresh (60s)</label>
+</div>
+<div class="status" id="status"></div>
+<div id="out"></div>
+</div>
+
+<script>
+const API='https://v6.db.transport.rest';
+const DT_PRODUCTS=new Set(['regional','regionalExpress','suburban','bus','tram','subway','ferry','taxi']);
+let sel={from:null,to:null}, journeys=[], sortKey='dep', timer=null;
+
+const $=id=>document.getElementById(id);
+const now=new Date();now.setMinutes(now.getMinutes()-now.getTimezoneOffset());
+$('when').value=now.toISOString().slice(0,16);
+
+async function get(path,params){
+  const u=new URL(API+path);Object.entries(params).forEach(([k,v])=>v!==undefined&&u.searchParams.set(k,v));
+  for(let i=0;i<3;i++){
+    try{const r=await fetch(u);if(r.ok)return r.json();if(r.status===429)await new Promise(s=>setTimeout(s,1500));else throw new Error(r.status)}
+    catch(e){if(i===2)throw e;await new Promise(s=>setTimeout(s,800))}
+  }
+}
+async function findStation(q){const r=await get('/locations',{query:q,results:1,stops:true,addresses:false,poi:false});return r&&r[0]}
+
+// autocomplete
+['from','to'].forEach(k=>{
+  let t;$(k).addEventListener('input',e=>{sel[k]=null;clearTimeout(t);const q=e.target.value;if(q.length<2){$(k+'L').innerHTML='';return}
+    t=setTimeout(async()=>{try{const r=await get('/locations',{query:q,results:6,addresses:false,poi:false});
+      $(k+'L').innerHTML='';r.forEach(s=>{const d=document.createElement('div');d.textContent=s.name;d.onclick=()=>{sel[k]=s;$(k).value=s.name;$(k+'L').innerHTML=''};$(k+'L').appendChild(d)})}catch{}},250)});
+  $(k).addEventListener('blur',()=>setTimeout(()=>$(k+'L').innerHTML='',200));
+});
+
+const fmt=d=>d?new Date(d).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'–';
+const dur=m=>`${Math.floor(m/60)}h ${String(m%60).padStart(2,'0')}m`;
+
+function enrich(j,viaHub){
+  const legs=j.legs.filter(l=>!l.walking||l.distance>0);
+  const rides=j.legs.filter(l=>!l.walking);
+  const dep=j.legs[0].departure||j.legs[0].plannedDeparture, arr=j.legs.at(-1).arrival||j.legs.at(-1).plannedArrival;
+  const isDT=rides.every(l=>DT_PRODUCTS.has(l.line?.product));
+  const key=rides.map(l=>(l.line?.name||'')+'@'+(l.plannedDeparture||'')).join('|');
+  return {j,legs,rides,dep,arr,isDT,viaHub,key,
+    durMin:Math.round((new Date(arr)-new Date(dep))/60000),
+    transfers:Math.max(0,rides.length-1),
+    price:j.price?.amount??null,
+    cancelled:rides.some(l=>l.cancelled)};
+}
+
+function dbLink(fromS,toS,when){
+  const id=s=>`A=1@O=${s.name}@L=${s.id}@`;
+  const h=new URLSearchParams({sts:'true',so:fromS.name,zo:toS.name,soid:id(fromS),zoid:id(toS),hd:new Date(when).toISOString().slice(0,19),hza:'D',ar:'false',kl:'2'});
+  return 'https://www.bahn.de/buchung/fahrplan/suche#'+h.toString();
+}
+
+async function search(){
+  $('status').textContent='Searching…';$('out').innerHTML='';
+  try{
+    sel.from=sel.from||await findStation($('from').value);
+    sel.to=sel.to||await findStation($('to').value);
+    if(!sel.from||!sel.to)throw new Error('Station not found');
+    const when=new Date($('when').value).toISOString(), mode=$('mode').value;
+    const base={from:sel.from.id,to:sel.to.id,departure:when,results:6,tickets:true,stopovers:false,language:'en'};
+    const regional={nationalExpress:false,national:false};
+    const tasks=[];
+    if(mode!=='dt')tasks.push({p:{...base},via:null});
+    if(mode!=='all')tasks.push({p:{...base,...regional},via:null});
+    const hubNames=$('hubs').value.split(',').map(s=>s.trim()).filter(Boolean);
+    const hubs=(await Promise.all(hubNames.map(n=>findStation(n).catch(()=>null)))).filter(h=>h&&h.id!==sel.from.id&&h.id!==sel.to.id);
+    for(const h of hubs){
+      if(mode!=='dt')tasks.push({p:{...base,via:h.id,results:3},via:h});
+      if(mode!=='all')tasks.push({p:{...base,...regional,via:h.id,results:3},via:h});
+    }
+    let done=0;
+    const res=await Promise.all(tasks.map(t=>get('/journeys',t.p).then(r=>{done++;$('status').textContent=`Searching… ${done}/${tasks.length}`;return (r.journeys||[]).map(j=>enrich(j,t.via))}).catch(()=>[])));
+    const map=new Map();res.flat().forEach(x=>{const o=map.get(x.key);if(!o||(o.price==null&&x.price!=null))map.set(x.key,x)});
+    journeys=[...map.values()].filter(x=>mode==='both'||(mode==='dt'?x.isDT:!x.isDT));
+    $('status').textContent=`${journeys.length} routes found · ${hubs.length} via hubs checked · updated ${new Date().toLocaleTimeString()}`;
+    render();
+  }catch(e){$('status').textContent='Error: '+e.message+' (the public API may be busy, try again)'}
+}
+
+function render(){
+  const s={dep:(a,b)=>new Date(a.dep)-new Date(b.dep),arr:(a,b)=>new Date(a.arr)-new Date(b.arr),dur:(a,b)=>a.durMin-b.durMin,tr:(a,b)=>a.transfers-b.transfers||a.durMin-b.durMin,
+    price:(a,b)=>(a.isDT?1:0)-(b.isDT?1:0)||(a.price??1e9)-(b.price??1e9)}[sortKey];
+  $('out').innerHTML=journeys.sort(s).map(x=>{
+    const legs=x.legs.map(l=>{
+      if(l.walking)return `<li class="mute">🚶 walk ${l.distance||''} m to ${l.destination.name}</li>`;
+      const dly=l.departureDelay>0?` <span class="delay">+${Math.round(l.departureDelay/60)}</span>`:'';
+      return `<li><b>${l.line?.name||'?'}</b> ${fmt(l.departure||l.plannedDeparture)}${dly} ${l.origin.name}${l.departurePlatform?' (Pl. '+l.departurePlatform+')':''} → ${fmt(l.arrival||l.plannedArrival)} ${l.destination.name}${l.cancelled?' <span class="delay">CANCELLED</span>':''}</li>`}).join('');
+    // links: whole journey + one per segment if a via hub was forced (so you can save it in DB as 2 routes)
+    let links=`<a class="p" target="_blank" href="${dbLink(sel.from,sel.to,x.dep)}">Open in DB</a>`;
+    if(x.viaHub){
+      const hubLeg=x.rides.find(l=>l.destination.id===x.viaHub.id)||x.rides.find(l=>l.destination.name.startsWith(x.viaHub.name.split(' ')[0]));
+      if(hubLeg){
+        const nxt=x.rides[x.rides.indexOf(hubLeg)+1];
+        links+=`<a target="_blank" href="${dbLink(sel.from,hubLeg.destination,x.dep)}">Part 1: → ${hubLeg.destination.name}</a>`;
+        if(nxt)links+=`<a target="_blank" href="${dbLink(hubLeg.destination,sel.to,nxt.departure||nxt.plannedDeparture)}">Part 2: ${hubLeg.destination.name} →</a>`;
+      }
+    }
+    return `<div class="card"><div class="top"><div><div class="time">${fmt(x.dep)} → ${fmt(x.arr)}</div>
+      <div class="mute">${dur(x.durMin)} · ${x.transfers} transfer${x.transfers===1?'':'s'}</div>
+      <div style="margin-top:4px">${x.isDT?'<span class="tag dt">Deutschlandticket ✓</span>':'<span class="tag ice">ICE/IC</span>'}${x.viaHub?`<span class="tag via">via ${x.viaHub.name}</span>`:''}</div></div>
+      <div style="text-align:right">${x.isDT?'':`<div class="price">${x.price!=null?x.price.toFixed(2)+' €':'price n/a'}</div>`}</div></div>
+      <ul class="legs">${legs}</ul><div class="links">${links}</div></div>`}).join('')||'<p class="mute">No routes.</p>';
+}
+
+$('f').onsubmit=e=>{e.preventDefault();search()};
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');sortKey=c.dataset.s;render()});
+$('auto').onchange=e=>{clearInterval(timer);if(e.target.checked)timer=setInterval(()=>journeys.length&&search(),60000)};
+</script>
+</body>
+</html>
