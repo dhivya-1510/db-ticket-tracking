@@ -1,0 +1,7 @@
+{
+  "name": "db-ticket-tracking",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "dependencies": { "db-vendo-client": "^6.0.0" }
+}
